@@ -1,4 +1,4 @@
-# HUMAN
+# HUMAN ⑳
 
 An interactive pixel artwork: a cigarette pack that holds twenty people instead of cigarettes.
 
