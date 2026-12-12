@@ -910,6 +910,52 @@ function exhaleSound(){
   texture(825,1.5,.085,air,.042,.14,.16)
   texture(1800,1.6,.031,[[.15,.9],[.31,1],[.65,.46],[1.42,0]],.01,.03,.28)
 }
+// Vocal folds slamming open: a rough, falling tone shaped by three throat formants.
+function throat(pitch,level,length,delay){
+  if(!audio||muted||document.hidden)return
+  const start=audio.currentTime+delay
+  const folds=audio.createOscillator(),rasp=audio.createOscillator(),wobble=audio.createGain()
+  const envelope=audio.createGain()
+  folds.type=rasp.type='sawtooth'
+  folds.frequency.setValueAtTime(pitch*1.28,start)
+  folds.frequency.exponentialRampToValueAtTime(pitch*1.05,start+length*.3)
+  folds.frequency.exponentialRampToValueAtTime(pitch*.66,start+length)
+  // Uneven modulation keeps it hoarse instead of musical.
+  rasp.frequency.setValueAtTime(pitch*.37,start);wobble.gain.value=pitch*.34
+  rasp.connect(wobble).connect(folds.frequency)
+  const gain=envelope.gain
+  gain.setValueAtTime(0,start)
+  gain.linearRampToValueAtTime(level,start+.012)
+  gain.linearRampToValueAtTime(level*.55,start+length*.35)
+  gain.linearRampToValueAtTime(0,start+length)
+  for(const [hz,q,amount] of [[610,3.2,1],[1130,4.5,.52],[2450,5,.2]]){
+    const formant=audio.createBiquadFilter(),mix=audio.createGain()
+    formant.type='bandpass';formant.frequency.value=hz*(.95+.1*Math.random());formant.Q.value=q
+    mix.gain.value=amount
+    folds.connect(formant).connect(mix).connect(envelope)
+  }
+  envelope.connect(master)
+  for(const o of [folds,rasp]){o.start(start);o.stop(start+length+.02)}
+}
+function cough(){
+  // One to three quick barks, a short gasp, then a last heavier one and a tired breath out.
+  const pitch=128+Math.random()*26
+  const bark=(at,power)=>{
+    const length=.19+.07*Math.random()+.05*power
+    impact(170,1.1,1.5*power,.07,at,0)
+    texture(560,1.1,1.05*power,[[.006,1],[.045,.5],[length*.6,.26],[length+.06,0]],at,0,.3)
+    texture(1280,1.3,.62*power,[[.004,1],[.04,.42],[length*.7,.17],[length+.09,0]],at,.03,.38)
+    texture(2900,1.2,.24*power,[[.004,1],[.03,.35],[length,0]],at,-.03,.4)
+    throat(pitch*(.94+.12*Math.random()),.62*power,length,at+.012)
+    return at+length
+  }
+  let at=.05
+  const quick=1+Math.floor(Math.random()*3)
+  for(let i=0;i<quick;i++)at=bark(at,.78-.12*i)+.07+.06*Math.random()
+  texture(1500,1.7,.13,[[.1,.5],[.24,1],[.31,0]],at+.03,0,.25)
+  at=bark(at+.4,.95)+.12
+  texture(480,1.3,.17,[[.12,1],[.4,.5],[.85,0]],at,0,.2)
+}
 const cues=[
   [85,()=>{
     texture(620,1.2,.21,[[.04,.55],[.1,1],[.19,.23],[.26,.54],[.42,0]],0,-.17,.39)
@@ -919,7 +965,8 @@ const cues=[
   [pullTime-550,strike],
   [pullTime+580,()=>clickMetal(true)],
   [pullTime+660,inhale],
-  [pullTime+2410,exhaleSound]
+  // Three in ten go down the wrong way.
+  [pullTime+2410,p=>p.cough?cough():exhaleSound()]
 ]
 
 function tick(now){
@@ -935,7 +982,7 @@ function tick(now){
     if(!p.lit||p.age>=duration)continue
     const previous=p.age
     p.age=reduced.matches?duration:Math.min(duration,p.age+dt)
-    if(!reduced.matches)for(const [at,play] of cues)if(previous<at&&p.age>=at)play()
+    if(!reduced.matches)for(const [at,play] of cues)if(previous<at&&p.age>=at)play(p)
     if(p.age===duration&&people.every(q=>q.lit)){
       target=1;ending=reduced.matches?1:0
     }
@@ -996,7 +1043,7 @@ function ignite(i){
   }
   if(p.lit)return
   const point=project(p.slot,84+p.row*20,p.depth)
-  Object.assign(p,{lit:true,fromX:p.x,fromY:p.y,
+  Object.assign(p,{lit:true,cough:Math.random()<.3,fromX:p.x,fromY:p.y,
     fromScale:.89*point.zoom})
   updateCount()
   schedule()
