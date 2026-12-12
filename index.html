@@ -910,51 +910,89 @@ function exhaleSound(){
   texture(825,1.5,.085,air,.042,.14,.16)
   texture(1800,1.6,.031,[[.15,.9],[.31,1],[.65,.46],[1.42,0]],.01,.03,.28)
 }
-// Vocal folds slamming open: a rough, falling tone shaped by three throat formants.
-function throat(pitch,level,length,delay){
-  if(!audio||muted||document.hidden)return
-  const start=audio.currentTime+delay
-  const folds=audio.createOscillator(),rasp=audio.createOscillator(),wobble=audio.createGain()
-  const envelope=audio.createGain()
-  folds.type=rasp.type='sawtooth'
-  folds.frequency.setValueAtTime(pitch*1.28,start)
-  folds.frequency.exponentialRampToValueAtTime(pitch*1.05,start+length*.3)
-  folds.frequency.exponentialRampToValueAtTime(pitch*.66,start+length)
-  // Uneven modulation keeps it hoarse instead of musical.
-  rasp.frequency.setValueAtTime(pitch*.37,start);wobble.gain.value=pitch*.34
-  rasp.connect(wobble).connect(folds.frequency)
-  const gain=envelope.gain
-  gain.setValueAtTime(0,start)
-  gain.linearRampToValueAtTime(level,start+.012)
-  gain.linearRampToValueAtTime(level*.55,start+length*.35)
-  gain.linearRampToValueAtTime(0,start+length)
-  for(const [hz,q,amount] of [[610,3.2,1],[1130,4.5,.52],[2450,5,.2]]){
-    const formant=audio.createBiquadFilter(),mix=audio.createGain()
-    formant.type='bandpass';formant.frequency.value=hz*(.95+.1*Math.random());formant.Q.value=q
-    mix.gain.value=amount
-    folds.connect(formant).connect(mix).connect(envelope)
+// Measured from a real cough: loudness of twenty bands (110 Hz to 8 kHz, 1.5 dB per step),
+// the pitch of the voice in tens of hertz and how voiced it is, one character every 10 ms.
+// A cough is a short burst, a dip, then a second, voiced push. Only these numbers are used.
+const coughs=[
+  {pitch:'jnptutssghhhhhjjjjjilommlprtttqlhfffffgg',voice:'5446751001220001331112453246775455555421',bands:
+    '018ejprqpkijijnlkopqqoifklnlg65375104520 007gkpsssrrrpnonppmppppnoonlfeccb8678642 343dhmuwtptrmmmnturoqtuqtrllfgefb8a66774 034iqtttnmqqnpmpssonltxuqqmpmfghcba80252 17jtyysqmlmjkpmkjlmnnquxuopsqplhddb88565 cfpwtuvpomkljnnjjmkqonntustuqnlhcc8ab945 8bnpopqomojimjmjhgkmmjlolkjlhghkkhggea55 4cjmopqqjmkjihlhhjjjlhkkkikllhiihfddd936 16ekopoklnllkighjjgghjjlkknonhghgfca6435 27fhnqpnnolikiijiggigiklljjkgcceecba8522 25ehlonliljjjgikjlkjhhgjljkkhfdccba97522 cdkmomnkhgghgfikjkjihfghghhjijihifeeca79 abilmljfedcdccd9bccbcbdedecdcfgfgc897413 06begihdabbbbb99a99a88acba9a466656321000 38dhegfc89ba788557344488744746579a754330 06deedda56765433354332688446356577434100 04bdcbea66777756553332568766443343101000 00579cdb76688655453232368975300000000000 04858bca75565423221110245864310010000000 005568a755452100000000012233100000000000'},
+  {pitch:'ooooopfffeeeeklnoooponnmlkjiihhhhggffeedddcedddeb',voice:'1465200000110014799999998667766653110011123454332',bands:
+    '7fkpttqmfhgdhhhhgebhifa88bb7cc79aebccchhgghgfeddd 7hmqutpqpppomknpmhhijgc8bddfglmnppppoonnmkigca428 5iorurqnnqpkmjouunjkjdfllkmoprssqpomlliihfdbbca8b 7nvwwtspmoqkjilvywttspqrrmgkjmljkmmmnnkkjgfhijgfd 9nuyvrmilqqiinnptxxusplmjjigjimlfmmmkjiijhhgghdc7 7ikqpnjilmnkkkihlnlkjhfhklmonmnmiklkiiedgccbaca67 7innnlfdhjkikgekikhillnommkkijikeggeceecdcab67877 8gmlqoifehijifhilkkjmlkihhijjhhheeeeba85567576533 4dhpqlihfghhgffjmhjklihhheeeeeceffdbaba8a87854233 4fkoonlgghfhjhhiifkkjfebdbbccddefccb8a96886522533 3bilnmkhijimkhefhikkdfdacabbbeccca897654565620000 6fhklheefgefcbcehiggbebde9acdca86b766332131200000 5fgiiebabbc89888bed966565244555424210000000000000 07aeg868aaa76746cbb631331010112101000000000000000 2bbce94645632224996100000000000000000000000000000 088cc73244311011775210000000000000000000000000000 067aa64365631111675120000000000000000000000000000 0558a83566841102475111000000000000000000000000000 0327761210000000132212000000000000000000000000000 0235620000000000013353111101120000000000000000000'},
+  {pitch:'ttrqommlehikkkllonmmmqsuvssrojmhiopllkgefe',voice:'255455200000111001211135677643333335555565',bands:
+    '5cgifkomijeggd69effikiabecdc96630000021000 07aejqttqmlkgafikhcdhnnkjhdbba972786652000 0bmqqsprroknmjkjmlhhnrrknlf99b89a9a6601200 1irvywqmnnmnkmplnnommmsonifd9cdcbce9772220 4ovwurqnllokijnkmmlmnoqusrljijjihhhgedb941 5ltwplomljmjljmnklhmljmorspmjgecdfca8a8720 1dnrqppkkkmgjliklkgjhjjihiffegghghhfedc864 0cilplljhgkmlljihhhijhlpmkhffgikkklmljjhge 0cinolijjlmkkkjjgeihefhnqolifddeefhhhffeca 0flnomihklkkmjhlidigffhjigeccca98beedac984 0blmllkkjjhkjjhhghhededffhebccca9bdeabc994 0gihhiigifgheeeeefebbccejkiihhhgghgjfhgdc8 0ghiihfececcadaabaab97adefgiijhhggdfcc8540 0aefhgcacccc9aaa878742468978999aa889870000 09gefdc9a999766533220102568bdacdda9b970000 049cda7765533131000100013578a8576554430000 006cfd768987544200100013468875032100000000 004aec646777543321200013452300001200000000 0038b9443432100010000015300000000000000000 001575322210100000000002200000000000000000'},
+  {pitch:'kkknmhijhiklllmmmllkkkjiggggedjkkkkkaeccbbbbaaaaaa',voice:'23310000001479999999862013311102431000123444433453',bands:
+    '4enstpiiigeghhfeegijgbc88cfeihijgfjkkjijjjjjhffdba 2coturoolhkhmmnlhghegjnmnoppponmkijjjgdggebdaa8530 1eqtpmopmkjqttqoqruvvvtrppmllijjmmmkjijkidbggdb869 3jtvurlolnnpwyyyzzyxvsrqollnnllopnkiheghjhiihcbcaa 7dquuulnlljlpqrttsnmnpqrmekkmifihkicgd8cfeffa68723 4cjoqskmlknnnljljhikllmmjfkjkhbehiifeeebdeef887542 9elomljkhjjknpnomnmlkkiffgjjjffhihfcdcda9bbba87003 7cinolgiehgijjjjjhijjkjjgegfgegebaaab8686664325000 4flnnlhggedggkkmnlkklkkihefcdecca8ba67a74466443110 0cklkmiigihgilikmmllkjjiedcacbaea8ca86574365301000 0ahhjhfefgdejhghihfhfffdcb997999987564621110000000 2gjhggedcfddffffheedeccb69979996775552323002000000 0bghhecbacba9ccdeedaa86854664253430040000000000000 07bfgbb877866a9ccca9633431210000000000000000000000 05abca74655466699977200000000000000000000000000000 026acc54445446677664101200000000000000000000000000 0238aa44554335466530000000000000000000000000000000 04468733342345454321000000000000000000000000000000 00058711222223432210000000000000000000000000000000 00038600000001212211002302000000000000000000000000'}
+]
+function renderCough({pitch,voice,bands},tone){
+  const rate=audio.sampleRate,hop=Math.round(rate*.01/tone),frames=pitch.length
+  const size=hop*(frames+3),excite=new Float32Array(size),out=new Float32Array(size)
+  const at=(row,n)=>{
+    const f=n/hop,i=Math.min(frames-1,Math.floor(f)),j=Math.min(frames-1,i+1)
+    const a=parseInt(row[i],36);return a+(parseInt(row[j],36)-a)*Math.min(1,f-i)
   }
-  envelope.connect(master)
-  for(const o of [folds,rasp]){o.start(start);o.stop(start+length+.02)}
+  // Throat pulses with uneven timing and strength, mixed with breath.
+  let phase=0,jitter=1,force=1,tilt=0
+  for(let n=0;n<size;n++){
+    const v=at(voice,n)/9,hz=at(pitch,n)*10*tone
+    phase+=hz*jitter/rate
+    if(phase>=1){phase-=1;jitter=1+(Math.random()-.5)*.09;force=.75+Math.random()*.5}
+    const pulse=phase<.4?Math.sin(Math.PI*phase/.4)**2:-.5*Math.exp(-(phase-.4)*9)
+    const previous=tilt;tilt=pulse*force
+    const buzz=(tilt-.94*previous)*5
+    excite[n]=v*buzz+(1-v*.8)*(Math.random()*2-1)*.5
+  }
+  const band=new Float32Array(size)
+  bands.split(' ').forEach((row,k)=>{
+    const hz=Math.min(rate*.45,110*(8000/110)**(k/19)*tone),w=2*Math.PI*hz/rate
+    const alpha=Math.sin(w)/(2*4.2),a0=1+alpha,b=alpha/a0,a1=-2*Math.cos(w)/a0,a2=(1-alpha)/a0
+    band.set(excite)
+    for(let pass=0;pass<2;pass++){
+      let x1=0,x2=0,y1=0,y2=0
+      for(let n=0;n<size;n++){
+        const x=band[n],y=b*(x-x2)-a1*y1-a2*y2
+        x2=x1;x1=x;y2=y1;y1=y;band[n]=y
+      }
+    }
+    // Follow the band's own level, then impose the measured one.
+    const smooth=Math.exp(-1/(rate*.012));let power=0
+    for(let n=0;n<hop*3;n++)power+=band[n]**2/(hop*3)
+    for(let n=0;n<size;n++){
+      power=power*smooth+band[n]**2*(1-smooth)
+      const step=at(row,n)
+      out[n]+=step<1?0:band[n]/Math.sqrt(power+1e-9)*10**((step-35)*1.5/20)
+    }
+  })
+  const buffer=audio.createBuffer(1,size,rate),data=buffer.getChannelData(0)
+  for(let n=0;n<size;n++){
+    const edge=Math.min(1,n/(rate*.002),(size-n)/(hop*4))
+    data[n]=Math.tanh(out[n]*.9)*edge
+  }
+  return buffer
 }
-function cough(){
-  // One to three quick barks, a short gasp, then a last heavier one and a tired breath out.
-  const pitch=128+Math.random()*26
-  const bark=(at,power)=>{
-    const length=.19+.07*Math.random()+.05*power
-    impact(170,1.1,1.5*power,.07,at,0)
-    texture(560,1.1,1.05*power,[[.006,1],[.045,.5],[length*.6,.26],[length+.06,0]],at,0,.3)
-    texture(1280,1.3,.62*power,[[.004,1],[.04,.42],[length*.7,.17],[length+.09,0]],at,.03,.38)
-    texture(2900,1.2,.24*power,[[.004,1],[.03,.35],[length,0]],at,-.03,.4)
-    throat(pitch*(.94+.12*Math.random()),.62*power,length,at+.012)
-    return at+length
+// Coughs come in pairs. Half the time one more follows after a breath.
+// Rendered one by one while the person is still being lifted out, so nothing stutters later.
+function planCough(){
+  const tone=.93+Math.random()*.12,first=Math.random()<.5?0:2
+  const plan=[{index:first,gap:.04,level:.27},{index:first+1,gap:.02+Math.random()*.06,level:.29}]
+  if(Math.random()<.5)plan.push({index:Math.random()<.5?1:3,gap:.25+Math.random()*.15,level:.2})
+  plan.forEach((part,i)=>{
+    part.tone=tone*(.98+Math.random()*.04)
+    setTimeout(()=>{if(audio)part.buffer=renderCough(coughs[part.index],part.tone)},300+i*250)
+  })
+  return plan
+}
+function cough(plan){
+  if(!audio||muted||document.hidden)return
+  for(const part of plan)part.buffer??=renderCough(coughs[part.index],part.tone)
+  const start=audio.currentTime
+  let end=0
+  for(const {buffer,gap,level} of plan){
+    const source=audio.createBufferSource(),gain=audio.createGain()
+    source.buffer=buffer;gain.gain.value=level
+    source.connect(gain).connect(master);source.start(start+end+gap)
+    end+=gap+buffer.duration
   }
-  let at=.05
-  const quick=1+Math.floor(Math.random()*3)
-  for(let i=0;i<quick;i++)at=bark(at,.78-.12*i)+.07+.06*Math.random()
-  texture(1500,1.7,.13,[[.1,.5],[.24,1],[.31,0]],at+.03,0,.25)
-  at=bark(at+.4,.95)+.12
-  texture(480,1.3,.17,[[.12,1],[.4,.5],[.85,0]],at,0,.2)
+  texture(480,1.3,.17,[[.12,1],[.4,.5],[.8,0]],end+.08,0,.2)
 }
 const cues=[
   [85,()=>{
@@ -966,7 +1004,7 @@ const cues=[
   [pullTime+580,()=>clickMetal(true)],
   [pullTime+660,inhale],
   // Three in ten go down the wrong way.
-  [pullTime+2410,p=>p.cough?cough():exhaleSound()]
+  [pullTime+2410,p=>p.cough?cough(p.cough):exhaleSound()]
 ]
 
 function tick(now){
@@ -1043,7 +1081,7 @@ function ignite(i){
   }
   if(p.lit)return
   const point=project(p.slot,84+p.row*20,p.depth)
-  Object.assign(p,{lit:true,cough:Math.random()<.3,fromX:p.x,fromY:p.y,
+  Object.assign(p,{lit:true,cough:Math.random()<.3&&planCough(),fromX:p.x,fromY:p.y,
     fromScale:.89*point.zoom})
   updateCount()
   schedule()
