@@ -1,0 +1,984 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HUMAN ⑳</title>
+<style>
+* {box-sizing:border-box}
+body {margin:0;background:#1a1d19;color:#c9bba8;overflow:hidden}
+main {height:100dvh;display:flex;align-items:center;justify-content:center;position:relative;touch-action:none;user-select:none;-webkit-user-select:none}
+canvas {image-rendering:pixelated;display:block;outline-offset:-4px}
+footer {text-shadow:0 1px 4px #000,0 0 6px #000;position:absolute;bottom:3.5%;font: bold 10px/1.5 'Courier New',monospace;letter-spacing:1.6px;text-align:center;pointer-events:none}
+#notice {display:block;color:#ffb372;letter-spacing:1px;font-size:12px;margin-bottom:5px}
+#notice:empty {display:none}
+#sound {position:absolute;right:12px;top:12px;background:transparent;color:#c9bba8;border:0;cursor:pointer;width:44px;height:44px;display:grid;place-items:center}
+#sound[aria-pressed=true] .off,#sound[aria-pressed=false] .on {display:none}
+</style>
+<main>
+<canvas role="button" tabindex="0" aria-label="담뱃갑 열기"></canvas>
+
+<button id="sound" aria-label="효과음" aria-pressed="true" title="효과음 (M)">
+<svg width="18" height="18" viewBox="0 0 20 20" stroke="currentColor" stroke-width="1.5" fill="none" aria-hidden="true">
+<path d="M2 8H5L10 4V16L5 12H2Z"/><path class="on" d="M13 7Q16 10 13 13M15 4Q21 10 15 16"/><path class="off" d="M13 8L18 13M13 13L18 8"/>
+</svg></button>
+<footer>
+<span id="notice" lang="en" role="status"></span>
+<output aria-label="남은 개비 수"></output>
+</footer>
+</main>
+<script>
+const canvas=document.querySelector('canvas'), counter=document.querySelector('output')
+const view=canvas.getContext('2d',{willReadFrequently:true})
+let c=view
+const reduced=matchMedia('(prefers-reduced-motion: reduce)')
+const black='#000', white='#fff'
+const clamp=x=>Math.max(0,Math.min(1,x))
+const ease=x=>clamp(x)**2*(3-2*clamp(x))
+function paint(fill,stroke='rgba(56,22,12,.38)',width=.55) {
+  if(fill){c.fillStyle=fill;c.fill()}
+  if(stroke){c.strokeStyle=stroke;c.lineWidth=width;c.stroke()}
+}
+function poly(fill,...points){
+  c.beginPath()
+  for(let i=0;i<points.length;i+=2)c.lineTo(points[i],points[i+1])
+  c.closePath();paint(fill)
+}
+function oval(x,y,w,h,fill,stroke=null,line=1,angle=0){
+  c.beginPath();c.ellipse(x,y,w,h,angle,0,Math.PI*2);paint(fill,stroke,line)
+}
+function label(s,x,y,w,size,color=black){
+  c.save();c.translate(x,y);c.font='900 '+size+'px Arial, sans-serif'
+  c.scale(w/c.measureText(s).width,1);c.fillStyle=color;c.fillText(s,0,0);c.restore()
+}
+const red='#e51926'
+function wordmark(x,y,width,height,color=black){
+  c.save();c.translate(x,y);c.font='bold 60px "Times New Roman",serif'
+  c.fillStyle=color
+  const chars=[...'Marlboro']
+  const advances=chars.map(ch=>c.measureText(ch).width-1.6)
+  c.scale(width/advances.reduce((a,b)=>a+b),height/40)
+  chars.forEach((ch,i)=>{
+    c.save()
+    if(i===3||i===4)c.scale(1,1.14)
+    c.fillText(ch,0,0);c.restore();c.translate(advances[i],0)
+  })
+  c.restore()
+}
+// Camera looks down at the pack centre. Positive camera depth points toward us.
+// Relative dimensions estimated from the open pack photograph. The front
+// cut is y=0. The rear fold sits above it and is shared by both shells.
+const W=220,D=90,baseHeight=228,lidHeight=78,fold=35
+const pitch=.33,cp=Math.cos(pitch),sp=Math.sin(pitch),focal=1120
+let yaw=.48
+function project(x,y,z){
+  const u=x-W/2,v=z-D/2,h=y+39
+  const near=u*Math.sin(yaw)-v*Math.cos(yaw)
+  const zoom=focal/(focal-near*cp-h*sp)
+  const point=[177+zoom*(u*Math.cos(yaw)+v*Math.sin(yaw)),229+zoom*(sp*near-h*cp)]
+  point.zoom=zoom
+  return point
+}
+// Rasterize each print once, then sample its inverse projective map at pixel centres.
+// Four projected corners keep the ink, creases and edges on the same physical plane.
+const textures=new Map()
+function material(key,w,h,render){
+  if(textures.has(key))return textures.get(key)
+  const tile=document.createElement('canvas')
+  tile.width=w*2;tile.height=h*2
+  c=tile.getContext('2d');c.scale(2,2);render()
+  const pixels=c.getImageData(0,0,w*2,h*2)
+  c=view
+  textures.set(key,pixels)
+  return pixels
+}
+// Reuse the projected faces to exclude parts hidden behind the pack.
+const covers=[]
+function face(tex,a,b,d,foreground=null){
+  const tr=c.getTransform()
+  const X=p=>p[0]*tr.a+tr.e,Y=p=>p[1]*tr.d+tr.f
+  const x=X(a),y=Y(a),g=a.zoom/b.zoom-1,h=a.zoom/d.zoom-1
+  const u=(X(b)-x)*(1+g),v=(Y(b)-y)*(1+g)
+  const r=(X(d)-x)*(1+h),s=(Y(d)-y)*(1+h)
+  const det=u*s-v*r
+  if(Math.abs(det)<1)return
+  if(foreground){
+    foreground.contains=(px,py)=>{
+      const dx=px-x,dy=py-y
+      const A=dx*s-dy*r,B=dy*u-dx*v,den=det-g*A-h*B
+      const U=A/den,V=B/den
+      return U>=0&&U<1&&V>=0&&V<1&&tex.data[4*(Math.floor(V*tex.height)*tex.width+Math.floor(U*tex.width))+3]>100
+    }
+  }
+  const ex=x+(u+r)/(1+g+h),ey=y+(v+s)/(1+g+h)
+  const x0=Math.floor(Math.min(x,X(b),X(d),ex)),y0=Math.floor(Math.min(y,Y(b),Y(d),ey))
+  const w=Math.ceil(Math.max(x,X(b),X(d),ex))-x0,H=Math.ceil(Math.max(y,Y(b),Y(d),ey))-y0
+  const dest=c.getImageData(x0,y0,w,H)
+  const out=new Uint32Array(dest.data.buffer),src=new Uint32Array(tex.data.buffer)
+  if(progress===1 && ['front','side','inner-front','inner-side'].some(key=>textures.get(key)===tex)){
+    covers.push((px,py)=>{
+      const dx=px-x,dy=py-y
+      const A=dx*s-dy*r,B=dy*u-dx*v,den=det-g*A-h*B
+      const U=A/den,V=B/den
+      return U>=0&&U<1&&V>=0&&V<1&&
+        (src[Math.floor(V*tex.height)*tex.width+Math.floor(U*tex.width)]>>>24)>127
+    })
+  }
+  for(let j=0;j<H;j++)for(let i=0;i<w;i++){
+    const dx=x0+i+.5-x,dy=y0+j+.5-y
+    const A=dx*s-dy*r,B=dy*u-dx*v
+    const den=det-g*A-h*B
+    const U=A/den,V=B/den
+    if(U>=0&&U<1&&V>=0&&V<1){
+      const pixel=src[Math.floor(V*tex.height)*tex.width+Math.floor(U*tex.width)]
+      if(pixel>>>24>127)out[j*w+i]=pixel
+    }
+  }
+  c.putImageData(dest,x0,y0)
+}
+// Fixed paper grain and screened ink stay registered as the box turns.
+function surface(n,render){
+  const tile=document.createElement('canvas')
+  tile.width=tile.height=n
+  render(tile.getContext('2d'),n)
+  return c.createPattern(tile,'repeat')
+}
+let seed=491
+function random(){seed=(seed*16807)%2147483647;return seed/2147483647}
+const grain=surface(320,(g,n)=>{
+  const a=g.createImageData(n,n)
+  for(let i=0;i<a.data.length;i+=4){
+    a.data[i]=a.data[i+1]=a.data[i+2]=random()<.51?0:255
+    a.data[i+3]=random()*27
+  }
+  g.putImageData(a,0,0)
+  for(let i=0;i<750;i++){
+    g.fillStyle='rgba(72,40,22,.08)'
+    g.fillRect(random()*n,random()*n,random()*11,.8)
+  }
+})
+grain.setTransform(new DOMMatrix().scale(.32))
+function ramp(x,y,u,v,...colors){
+  const g=c.createLinearGradient(x,y,u,v)
+  colors.forEach((color,i)=>g.addColorStop(i/(colors.length-1),color))
+  return g
+}
+function paper(x,y,w,h,color){
+  c.fillStyle=color;c.fillRect(x,y,w,h)
+  c.fillStyle=grain;c.fillRect(x,y,w,h)
+}
+function body(){
+  const ink=people.reduce((n,p)=>n | (Number(p.lit&&p.age>=pullTime)<<p.i),0)
+  if(ink!==body.ink){textures.delete('front');body.ink=ink}
+  const front=material('front',195,224,()=>{
+  c.fillStyle=ramp(-16,155,192,68,'#291412','#806c60','#cdb29d','#fae3ca','#f5dbbf','#b49282');c.fillRect(0,0,195,224)
+  c.fillStyle=ramp(0,0,195,0,'#530800','#f23219','#ac1107')
+  for(const flip of [false,true]){
+    c.save();if(flip)c.transform(-1,0,0,1,195,0)
+    c.beginPath();c.moveTo(0,0);c.lineTo(65,0);c.lineTo(0,46);c.fill();c.restore()
+  }
+  const gold=ramp(-15,-9,17,10,'#79522e','#c39758','#846033','#cba76d')
+  c.save();c.translate(97.5,27);c.scale(.9,.9)
+  for(const sign of [-1,1]){
+    c.save();c.scale(sign,1)
+    poly(gold,8,3,11,-2,11,-6,15,-9,20,-4,16,-1,20,5,23,1,24,-4,25,4,21,9,13,7,10,10)
+    c.restore()
+  }
+  poly('#af1918',-7,-6,7,-6,6,5,0,10,-6,5)
+  label('PM',-5,3,10,8,'#ffe4ac')
+  poly(gold,-6,-8,-7,-13,-2,-11,0,-15,2,-11,7,-13,6,-8)
+  c.restore()
+  wordmark(12,112,171,52,'#1a1615')
+  c.fillStyle='#241d19';c.textAlign='center'
+  c.font='bold 13px Arial';c.letterSpacing='1.5px';c.fillText('medium',98,134)
+  c.letterSpacing='0px'
+  for(let i=0;i<20;i++){
+    const x=21.5+i*8
+    c.fillStyle=ink&(1<<i)?red:'#39302b'
+    c.fillRect(x,177,1.4,ink&(1<<i)?9:4)
+  }
+  c.letterSpacing='4px';c.font='bold 8px Arial';c.fillStyle='#201e1c';c.fillText('HUMAN',99,205)
+  c.fillStyle=grain;c.fillRect(0,0,195,224)
+  c.fillStyle='rgba(255,253,228,.24)';c.fillRect(0,0,195,1);c.fillRect(194,0,1,224)
+  c.fillStyle='rgba(56,28,14,.3)';c.fillRect(0,223,195,1)
+  })
+  face(front,project(0,0,0),project(W,0,0),project(0,-baseHeight,0))
+  const side=material('side',80,baseHeight+fold,()=>{
+  c.translate(0,fold);c.scale(1,baseHeight/224)
+  const rise=fold*224/baseHeight
+  poly(ramp(0,0,80,12,'#a88069','#463131','#160703','#010101'),0,0,80,-rise,80,224,0,224)
+  poly(ramp(0,0,80,10,'#740c02','#120100'),0,0,80,-rise,80,46,0,46)
+  c.save();c.clip();c.fillStyle=grain;c.fillRect(0,0,80,224);c.restore()
+  c.fillStyle=grain;c.fillRect(0,46,80,178)
+  c.fillStyle='rgba(61,35,29,.55)'
+  for(let x=12;x<70;x+=3)c.fillRect(x,187,1+((x*7)%5)*.27,23)
+  c.save();c.translate(49,64);c.rotate(Math.PI/2);wordmark(0,0,92,21,'#604e45');c.restore()
+  })
+  face(side,project(W,fold,0),project(W,fold,D),project(W,-baseHeight,0))
+}
+// Embossed folds and reflected bands inside the hinged lid.
+const creases=Array.from({length:44},()=>[random()*195,random()*93,random()*25-12,random()*26])
+function lining(a,b,d){
+  const foil=material('foil',195,102,()=>{
+  c.beginPath();c.rect(0,0,195,102);c.clip()
+  paper(0,0,195,102,ramp(0,0,8,101,'#524840','#a09890','#cec6ba','#897e75','#493d37'))
+  for(const [x,y,dx,dy] of creases){
+    c.beginPath();c.moveTo(x,y);c.quadraticCurveTo(x+dx,y+dy*.3,x+dx,y+dy)
+    c.lineTo(x+dx+4,y+dy+4);c.closePath()
+    c.fillStyle=ramp(x,y,x+dx+4,y+dy+4,'#FFFFFF00','#ffffff3b','#231c171c');c.fill()
+  }
+  })
+  face(foil,a,b,d)
+}
+function innerPack(){
+  // Inset silver wrap, with the exposed fold tucked behind the figures.
+  const a=project(5,59,D-5),b=project(W-5,59,D-5)
+  const l=project(5,18,5),r=project(W-5,18,5)
+  poly('#100b09',...l,...a,...b,...r)
+  lining(a,b,project(5,28,D-5))
+  const tab=project(W-31,48,D-8)
+  poly(ramp(...tab,...b,'#fff3d8','#7e736f','#d2c6b9'),...tab,...b,...project(W-5,29,D-5))
+  poly('#b99d86',...project(3,74,4),...project(3,59,D-4),...a,...l,...project(3,0,4))
+  if(progress<=.42)innerWall()
+}
+function innerWall(){
+  const side=material('inner-side',90,80,()=>{
+    c.beginPath();c.moveTo(0,6);c.lineTo(65,16);c.lineTo(90,16)
+    c.lineTo(90,80);c.lineTo(0,80);c.closePath();c.clip()
+    paper(0,0,90,80,ramp(0,0,90,45,'#ceae94','#907c6c','#49403d'))
+    c.fillStyle='#e3cab3';c.fillRect(0,6,2,74)
+  })
+  face(side,project(W-3,80,4),project(W-3,80,D-4),project(W-3,0,4))
+}
+function collar(){
+  const insert=material('inner-front',214,80,()=>{
+    c.beginPath();c.moveTo(0,80);c.lineTo(0,6)
+    c.quadraticCurveTo(15,5,17,18);c.lineTo(22,48)
+    c.quadraticCurveTo(24,58,34,58);c.lineTo(180,58)
+    c.quadraticCurveTo(190,58,192,48);c.lineTo(197,18)
+    c.quadraticCurveTo(199,5,214,6);c.lineTo(214,80);c.closePath()
+    c.save();c.clip()
+    paper(0,0,214,80,ramp(0,20,214,36,'#755e50','#dcc3a9','#fff0d8','#c7aa91'))
+    c.fillStyle=ramp(0,58,0,80,'#3a1f0e00','#3918046b');c.fillRect(0,58,214,22)
+    c.restore();c.strokeStyle='#fff1dc';c.lineWidth=1.6;c.stroke()
+  })
+  face(insert,project(3,80,4),project(W-3,80,4),project(3,-3,4))
+}
+function lid(angle){
+  const sin=Math.sin(angle),cos=Math.cos(angle)
+  // Rotate the lid mesh around its fixed rear crease.
+  function corner(x,depth,height){
+    const z=D+depth*cos+height*sin
+    const y=fold+height*cos-depth*sin
+    return project(x,y,z)
+  }
+  const edge=(depth,height)=>[corner(0,depth,height),corner(W,depth,height)]
+  const backHeight=lidHeight-fold
+  const hinge=edge(0,0),rear=edge(0,backHeight),nose=edge(-D,backHeight),lip=edge(-D,-fold)
+  const panel=(color,a,b)=>poly(color,...a[0],...a[1],...b[1],...b[0])
+  const facing=(a,b,d)=>(b[0]-a[0])*(d[1]-a[1])-(b[1]-a[1])*(d[0]-a[0])>0
+  const inside=!facing(rear[0],rear[1],nose[0])
+  if(inside){
+    panel('#5e5148',hinge,rear)
+    poly("#b3a59a",...hinge[0],...rear[0],...nose[0],...lip[0])
+    panel("#63544c",rear,nose)
+    lining(rear[0],rear[1],nose[0])
+    if(!facing(nose[0],nose[1],lip[0]))panel('#88776d',nose,lip)
+  }
+  // The outer flap passes in front of the inner sleeve while opening.
+  if(angle>0){innerPack();if(progress<=.42)collar()}
+  if(facing(nose[0],nose[1],lip[0])){
+    const flap=material('flap',195,80,()=>{
+      paper(0,0,195,80,ramp(0,0,195,80,'#440100','#e82b13','#ac0710'))
+      c.fillStyle='#f8f1e7';c.beginPath();c.moveTo(65,80);c.lineTo(97.5,57);c.lineTo(130,80);c.fill()
+      c.fillStyle='#361008bb';c.fillRect(0,79,195,1)
+    })
+    face(flap,nose[0],nose[1],lip[0])
+  }
+  if(!inside){
+    const cap=material('cap',195,80,()=>{
+      paper(0,0,195,80,ramp(0,0,190,20,'#a51206','#f8411b','#d92309'))
+      wordmark(42,56,111,29,'#f6eee3')
+    })
+    face(cap,rear[0],rear[1],nose[0])
+  }
+  poly(ramp(...hinge[1],...nose[1],'#0b0000','#7d0a02'),...hinge[1],...rear[1],...nose[1],...lip[1])
+}
+let bounce=0,progress=0,target=0,drag=null,frame=0,last=0,hover=-1
+const people=[7,6,7].flatMap((count,row)=>Array.from({length:count},(_,k)=>({
+  row,k,i:[0,7,13][row]+k,lit:false,age:0,x:0,y:0,
+  slot:W/2+(k-(count-1)/2)*30,depth:14+row*30
+})))
+const travelTime=1320,pullTime=travelTime+1050,burnTime=5300,duration=pullTime+burnTime
+// One unadorned silhouette for all twenty paper figures.
+const cutout=new Path2D(
+  'M-5 9 C-12 5 -13 -12 0 -12 C13 -12 12 5 5 9 L5 13 '+
+  'C5 17 19 15 19 28 L21 69 Q21 76 15 74 L12 38 L13 75 '+
+  'L10 146 Q9 150 2 149 L0 85 L-2 149 Q-9 150 -10 146 L-13 75 '+
+  'L-12 38 L-15 74 Q-21 76 -21 69 L-19 28 C-19 15 -5 17 -5 13 Z'
+)
+const lights=[]
+function fire(p,t,edge,strength){
+  const wave=t*.012+p.i*2.3
+  const height=55+3*Math.sin(wave)+2*Math.sin(1.7*wave)
+  const drift=3*Math.sin(.48*wave)+1.4*Math.sin(wave*1.42)
+  c.save();c.translate(0,edge+7);c.scale(strength,strength)
+  const origin=c.getTransform().transformPoint(new DOMPoint(0,-height*.35))
+  lights.push({x:origin.x,y:origin.y,power:strength*(.94+.06*Math.cos(wave))})
+  // Luminous mantle with a hot white core and a narrow red base.
+  for(const [size,base,colors] of [
+    [1.13,2,['#fa5802','#ff6810','#ff830e','#ff3610']],
+    [1,0,['#ff7216','#ffd436','#ffffa4','#fff9d3','#fff7b8']],
+    [.79,-6,['#fff887','#ffffed','#ffffff','#ffffff']]
+  ]){
+    c.save();c.translate(0,base);c.scale(size,size===.79?.86:1)
+    c.beginPath();c.moveTo(0,0)
+    c.bezierCurveTo(-16,0,-12,-25,drift-5,-height+10)
+    c.quadraticCurveTo(drift,-height-7,drift+5,-height+10)
+    c.bezierCurveTo(12,-25,16,0,0,0)
+    c.fillStyle=ramp(0,0,0,-height,...colors);c.fill();c.restore()
+  }
+  c.restore()
+}
+// Low-resolution ordered dithering. Diffuse light only hits opaque surfaces.
+const bayer=[0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5]
+function finish(unit){
+  const left=Math.max(0,Math.floor(canvas.width/2-215*unit))
+  const top=Math.max(0,Math.floor(canvas.height/2-275*unit))
+  const w=Math.min(canvas.width-left,Math.ceil(440*unit)),h=canvas.height-top
+  const pixels=c.getImageData(left,top,w,h),data=pixels.data
+  const light=new Float32Array(w*h),halo=new Float32Array(w*h)
+  for(const source of lights){
+    const x=source.x-left,y=source.y-top,R=100*unit
+    for(let j=Math.max(0,Math.floor(y-R));j<Math.min(h,y+R);j++){
+      for(let i=Math.max(0,Math.floor(x-R));i<Math.min(w,x+R);i++){
+        const dx=(i-x)/R,dy=(j-y)/R
+        const a=1-dx*dx-dy*dy
+        if(a<=0)continue
+        light[j*w+i]+=a*a*a*source.power
+        const k=1-dx*dx*10-dy*dy*4
+        if(k>0)halo[j*w+i]+=k*k*source.power
+      }
+    }
+  }
+  for(let n=0;n<w*h;n++){
+    const i=n*4,x=n%w,y=Math.floor(n/w)
+    const alpha=data[i+3]/255
+    const bloom=Math.min(1,halo[n])
+    if(alpha===0&&!bloom)continue
+    const d=(bayer[(x&3)+4*(y&3)]-7.5)*1.9
+    const intensity=Math.min(1.5,light[n])
+    const opaque=alpha>.46
+    const glow=opaque?intensity:0
+    const r=opaque?data[i]:26,g=opaque?data[i+1]:29,b=opaque?data[i+2]:25
+    const lum=opaque?1.21:1
+    const noise=opaque?(glow>.01||bloom>0?0:d*1.28)-43:0
+    if(!opaque&&bloom<.08){data[i+3]=0;continue}
+    data[i]=Math.round((lum*r+noise+glow*81+bloom*150)/16)*16
+    data[i+1]=Math.round((lum*g+noise+glow*39+bloom*26)/16)*16
+    data[i+2]=Math.round((lum*b+noise+glow*12-bloom*11)/16)*16
+    data[i+3]=opaque||bloom?255:0
+  }
+  c.putImageData(pixels,left,top)
+}
+function silhouette(){
+  c.shadowColor='#180b08a0';c.shadowBlur=5;c.shadowOffsetX=3;c.shadowOffsetY=3
+  c.strokeStyle='#dfb894';c.lineWidth=2.1;c.stroke(cutout)
+  c.shadowColor='transparent';c.shadowOffsetX=c.shadowOffsetY=0
+  c.fillStyle=black;c.fill(cutout)
+}
+function person(p,time){
+  const {i,row,k}=p
+  const phase=clamp((progress-.42-(2-row)*.038-k*.022)/.37)
+  if(!phase){p.y=500;return}
+  const leap=reduced.matches?0:bounce*Math.sin(Math.PI*clamp((phase-.14)/.86))**2
+  if(p.lit){
+    if(p.age<travelTime*.43)outside(p)
+    return
+  }
+  const active=hover===i && progress===1
+  const point=project(p.slot,84+row*20,p.depth)
+  const [sx,sy]=point
+  const x=sx+(k-3)*leap*2+shake(p,time)
+  const y=sy+154*(1-ease(phase*2.4))-leap*(40+7*Math.cos(i*4))-(active&&!reduced.matches?3:0)
+  p.x=x;p.y=y
+  c.save();c.translate(x,y)
+  c.rotate(leap*.06*(k-3));c.scale(.88*point.zoom,.89*point.zoom)
+  p.inverse=c.getTransform().inverse()
+  silhouette()
+  c.restore()
+}
+// A single indexed mesh with a movable lid. Local origin is the flame base.
+// Positive Y points down and positive Z points away from the viewer.
+function buildLighter(){
+  const vertices=[],triangles=[]
+  function vertex(x,y,z,nx,ny,nz,lid=false){
+    return vertices.push({x,y,z,nx,ny,nz,lid})-1
+  }
+  function join(a,b,metal){
+    for(let i=0;i<a.length;i++){
+      const j=(i+1)%a.length
+      triangles.push([a[i],a[j],b[i],metal],[b[i],b[j],a[j],metal])
+    }
+  }
+  function cap(ring,metal){
+    for(let i=2;i<ring.length;i++)triangles.push([ring[0],ring[i-1],ring[i],metal])
+  }
+  // Rounded corners and a slight crown on the broad faces catch the light.
+  function ring(y,cx,hw,hd,r,lid=false,tilt=0){
+    const loop=[]
+    for(let corner=0;corner<4;corner++)for(let k=0;k<=4;k++){
+      const a=(corner+k/4)*Math.PI/2,dx=Math.cos(a),dz=Math.sin(a)
+      const x=(corner===0||corner===3?1:-1)*(hw-r)+r*dx
+      const z=(corner<2?1:-1)*(hd-r)+r*dz
+      loop.push(vertex(cx+x,y,z,dx+x*.006,tilt,dz,lid))
+    }
+    return loop
+  }
+  function shell(lid){
+    const edge=lid?32:33,tip=lid?-12:119,sign=lid?-1:1
+    const lip=ring(edge,12,29,12,4,lid,-sign*.8)
+    const wall=ring(edge+sign,12,30,13,5,lid)
+    const end=ring(tip-sign*3,12,30,13,5,lid)
+    const bevel=ring(tip-sign*.65,12,29,12,4,lid,sign*.8)
+    const flat=ring(tip,12,27,10,3,lid,sign*16)
+    join(lip,wall,'rim');join(wall,end,'steel')
+    join(end,bevel,'steel');join(bevel,flat,'steel');cap(flat,'steel')
+    const mouth=ring(edge,12,27,10,3,lid,-sign*5)
+    join(lip,mouth,'rim')
+    if(lid){
+      const inner=ring(tip+3,12,27,10,3,true)
+      join(mouth,inner,'inside');cap(inner,'inside')
+    }else cap(mouth,'inside')
+  }
+  function cylinder(x,y,z0,z1,r,metal){
+    const rows=[z0,z1].map(z=>Array.from({length:24},(_,i)=>{
+      const a=i*Math.PI/12,dx=Math.cos(a),dy=Math.sin(a)
+      return vertex(x+r*dx,y+r*dy,z,dx,dy,0)
+    }))
+    join(rows[0],rows[1],metal)
+    for(const [j,z] of [z0,z1].entries()){
+      const disk=rows[j].map(id=>vertex(vertices[id].x,vertices[id].y,z,0,0,j?1:-1))
+      cap(disk,metal)
+    }
+  }
+  shell(false);shell(true)
+  for(let i=0;i<5;i++)cylinder(42,32.5,-12+i*5,-7.6+i*5,2.35,'rim')
+  const top=ring(0,0,13,9,4)
+  join(top,ring(34,0,14,10,4),'vent')
+  const inner=ring(0,0,11.5,7.5,3)
+  join(top,inner,'rim');join(inner,ring(32,0,11.5,7.5,3),'inside')
+  join(ring(20,25,9,8,2),ring(34,25,11,9,2),'steel')
+  cylinder(25,14,-7,7,10,'wheel')
+  cylinder(25,14,-8,8,3,'rim')
+  return {vertices,triangles}
+}
+const metalMesh=buildLighter()
+function renderMetal(x,y,turn,tilt,roll,opening,flame,ms){
+  const tr=c.getTransform(),unit=tr.a
+  const cy=Math.cos(turn),sy=Math.sin(turn),ct=Math.cos(tilt),st=Math.sin(tilt)
+  const cr=Math.cos(roll),sr=Math.sin(roll),ch=Math.cos(opening),sh=Math.sin(opening)
+  function rotate(u,v,w,lid){
+    if(lid)[u,v]=[u*ch-v*sh,u*sh+v*ch]
+    const a=u*cy+w*sy,b=v*ct-(w*cy-u*sy)*st
+    return [a*cr-b*sr,b*cr+a*sr,v*st+(w*cy-u*sy)*ct]
+  }
+  const pivot=rotate(42,32.5,0,false),zero=[0,0,0]
+  const points=metalMesh.vertices.map(v=>{
+    const [a,b,z]=rotate(v.x-(v.lid?42:0),v.y-(v.lid?32.5:0),v.z,v.lid)
+    const hinge=v.lid?pivot:zero
+    const depth=z+hinge[2],q=460/(460+depth)
+    const [nx,ny,nz]=rotate(v.nx,v.ny,v.nz,v.lid)
+    return {x:tr.e+unit*(x+(a+hinge[0])*q),y:tr.f+unit*(y+(b+hinge[1])*q),q,nx,ny,nz,u:v.x,v:v.y}
+  })
+  const left=Math.max(0,Math.floor(Math.min(...points.map(p=>p.x))))
+  const top=Math.max(0,Math.floor(Math.min(...points.map(p=>p.y))))
+  const w=Math.min(canvas.width,Math.ceil(Math.max(...points.map(p=>p.x))))-left
+  const h=Math.min(canvas.height,Math.ceil(Math.max(...points.map(p=>p.y))))-top
+  if(w<=0||h<=0)return
+  const image=c.getImageData(left,top,w,h),rgb=image.data
+  const depthBuffer=new Float32Array(w*h)
+  // Perspective-correct interpolation and depth testing also handle the open cavity.
+  for(const [ia,ib,ic,metal] of metalMesh.triangles){
+    const A=points[ia],B=points[ib],C=points[ic]
+    const dx=B.x-A.x,dy=B.y-A.y,ex=C.x-A.x,ey=C.y-A.y
+    const det=dx*ey-dy*ex
+    if(Math.abs(det)<.0001)continue
+    const x0=Math.max(left,Math.floor(Math.min(A.x,B.x,C.x)))
+    const y0=Math.max(top,Math.floor(Math.min(A.y,B.y,C.y)))
+    const x1=Math.min(left+w,Math.ceil(Math.max(A.x,B.x,C.x)))
+    const y1=Math.min(top+h,Math.ceil(Math.max(A.y,B.y,C.y)))
+    for(let j=y0;j<y1;j++)for(let i=x0;i<x1;i++){
+      const X=i+.5-A.x,Y=j+.5-A.y
+      let b=(X*ey-Y*ex)/det,d=(Y*dx-X*dy)/det,a=1-b-d
+      if(a<0||b<0||d<0)continue
+      const q=a*A.q+b*B.q+d*C.q,id=(j-top)*w+i-left
+      if(q<depthBuffer[id])continue
+      a*=A.q/q;b*=B.q/q;d*=C.q/q
+      const u=A.u*a+B.u*b+C.u*d,v=A.v*a+B.v*b+C.v*d
+      if(metal==='vent'&&v<27&&Math.abs(u)<10){
+        const row=Math.round((v-6)/8),xx=u-(row%2)*3.5
+        if((xx-7*Math.round(xx/7))**2+(v-6-row*8)**2<4.5)continue
+      }
+      depthBuffer[id]=q
+      const nx=A.nx*a+B.nx*b+C.nx*d,ny=A.ny*a+B.ny*b+C.ny*d,nz=A.nz*a+B.nz*b+C.nz*d
+      const k=-2*nz/(nx*nx+ny*ny+nz*nz+.00001)
+      const rx=k*nx,ry=k*ny
+      const band=rx-.24*ry+.002*(v-40)
+      let tone=35+153*Math.exp(-((band+.65)**2)*10)+94*Math.exp(-((band+.69)**2)*156)
+        +108*Math.exp(-((band-.76)**2)*58)-47*ry
+      if(metal==='wheel')tone*=.25+.35*Math.abs(Math.cos(14*Math.atan2(v-14,u-25)+ease((ms+600)/175)*12))
+      if(metal==='rim')tone=110+tone*.52
+      if(metal==='inside')tone=19+tone*.09
+      const glow=flame*Math.max(0,1-Math.hypot(i-tr.e-unit*x,j-tr.f-unit*(y-16))/(98*unit))
+      const idx=id*4
+      rgb[idx]=tone+glow*96;rgb[idx+1]=tone*.89+glow*39;rgb[idx+2]=tone*.8+glow*9;rgb[idx+3]=255
+    }
+  }
+  c.putImageData(image,left,top)
+}
+
+// A hinged metal lighter enters the foreground after the figure is in position.
+function lighter(p,tip,bottom){
+  const ms=p.age-pullTime
+  if(ms< -1380||ms>1050)return
+  const rise=ease((ms+1380)/750),fall=ease((ms-410)/640)
+  const snap=clamp((ms+960)/290),shut=clamp((ms-380)/220)
+  const recoil=ms< -670?0:Math.sin((ms+670)*.032)*Math.exp(-(ms+670)/118)
+  const open=(ease(snap)+.058*recoil)*(1-ease(shut))
+  const contact=ease((ms+380)/400)*(1-ease((ms-100)/360))
+  const flame=ease((ms+490)/170)*(1-ease((ms-240)/180))
+  const off=1-rise+fall
+  const x=tip[0]+42-21*contact+off*92-13*Math.sin(Math.PI*rise)+5*recoil
+  const y=tip[1]+65-43*contact+off*(bottom-tip[1]+120)-9*Math.sin(Math.PI*rise)+4*recoil
+  const roll=-.12-.2*contact+.22*off+.075*recoil+.21*Math.sin(Math.PI*fall)
+  const turn=.55+.24*off-.18*contact+.095*Math.sin(ms*.005)
+  renderMetal(x,y,turn,.24+.14*contact,roll,open*2.34,flame,ms)
+  c.save();c.translate(x,y);c.rotate(roll)
+  if(flame>0){
+    c.save();c.rotate(-.12*contact)
+    fire(p,p.age,-7,flame*1.13)
+    c.restore()
+  }
+  const burst=(ms+500)/230
+  if(burst>0&&burst<1){
+    c.globalAlpha=1-burst
+    for(let i=0;i<14;i++){
+      const a=i*2.4,r=burst*(16+i*2)
+      c.fillStyle=i%2?'#fffbd0':'#ff892d'
+      c.fillRect(10+r*Math.cos(a),-r*Math.abs(Math.sin(a)),2,2)
+    }
+  }
+  c.restore()
+}
+
+// The near end stays just below the viewer's lower field of vision.
+// Project the same paper silhouette along the view axis as it approaches.
+const sheet=document.createElement('canvas')
+sheet.width=100;sheet.height=340
+const paperContext=sheet.getContext('2d',{willReadFrequently:true})
+function outside(p){
+  const u=clamp(p.age/travelTime),lift=ease(u/.43),reach=ease((u-.43)/.57)
+  const t=Math.max(0,p.age-pullTime)
+  const drawIn=ease((t-600)/1000)*(1-ease((t-1750)/650))
+  const end=.38*ease((t-800)/1470)+.62*ease((t-2120)/2070)
+  const edge=-12+166*end
+  const bottom=229+innerHeight/(2*scale)
+  const tipX=246+4*Math.sin(t*.002)-8*drawIn
+  const tipY=bottom-Math.min(410,(bottom-229)*.96)-19*drawIn+3*Math.sin(t*.003)
+  const startY=p.fromY+(-23-p.fromY)*lift
+  const x=p.fromX+(tipX-p.fromX)*reach+shake(p,performance.now())
+  const y=startY+(tipY-startY)*reach
+  const size=p.fromScale+(.66-p.fromScale)*lift
+  const nearY=y+size*150+(bottom+40-y-size*150)*reach
+  const nearX=x+(163-x)*reach
+  const magnification=1+reach*1.94
+  const width=size+(1.26-size)*reach
+  const axisX=nearX-x,axisY=nearY-y
+  const angle=Math.atan2(-axisX,axisY)
+  function corner(dx,dy){
+    const f=dy/150,z=1/(1-f*(1-1/magnification))
+    const along=f*z/magnification
+    const point=[x+axisX*along+dx*width*z*Math.cos(angle),
+                 y+axisY*along+dx*width*z*Math.sin(angle)]
+    point.zoom=z
+    return point
+  }
+  if(t>=4190){p.contains=null;p.inverse=null;return}
+  const heat=ease(t/300)*(.28+.72*drawIn)
+  c=paperContext;c.setTransform(2,0,0,2,50,36);c.clearRect(-25,-18,50,170);c.save()
+  // Separate the cold grey crust, char and hot paper along an uneven seam.
+  const ash=7*ease((t-460)/850)
+  function seam(j){
+    return edge+ash*(.19*Math.sin(j*.51+t*.004)+.13*Math.cos(j*2)+.09*Math.sin(j*3.2+t*.012))
+  }
+  if(end>0){
+    c.beginPath();c.moveTo(-25,152)
+    for(let j=-25;j<=25;j++)c.lineTo(j,seam(j)-ash)
+    c.lineTo(25,152);c.clip()
+  }
+  silhouette()
+  c.clip(cutout)
+  if(heat>0){
+    for(let j=-22;j<=22;j++){
+      const y=seam(j),fleck=Math.sin(13*j+Math.floor(t/180)*.5)
+      c.globalAlpha=1
+      c.fillStyle=ramp(0,y-ash,0,y+4,'#716858','#c7baa6','#312422','#090505')
+      c.fillRect(j,y-ash-2,1.1,ash+7)
+      c.fillStyle=fleck>0?'#423c36':'#e1dbce'
+      c.fillRect(j,y-ash*(.6+.28*fleck),1,ash*.3)
+      c.globalAlpha=heat*(.88+.12*fleck)
+      c.fillStyle=ramp(0,y,0,y+17,'#ffed9f','#ff4102','#6b1306','#00000000')
+      c.fillRect(j,y,1.1,18)
+    }
+  }
+  c.restore()
+  const pixels=c.getImageData(0,0,100,340)
+  c=view
+  face(pixels,corner(-25,-18),corner(25,-18),corner(-25,152),p)
+  lighter(p,corner(0,-12),bottom)
+  for(let j=0;j<24;j++){
+    const birth=980+122*j,f=(t-birth)/840
+    if(f<=0||f>=1)continue
+    const pos=corner(Math.sin(j*34)*11,-14+166*(.38*ease((birth-800)/1470)+.62*ease((birth-2120)/2070)))
+    c.save();c.translate(pos[0]+f*32*Math.sin(j*19),pos[1]+165*f*f)
+    c.rotate(f*9+j);c.globalAlpha=1-f*f
+    c.fillStyle=j%3?'#a69a8e':'#4e4543';c.fillRect(-2,-2,2+j%3,3+j%5)
+    c.restore()
+  }
+  const tip=corner(0,edge),radius=Math.min(1.65,tip.zoom*width)
+  c.save();c.translate(...tip);c.scale(radius,radius)
+  p.inverse=c.getTransform().inverse()
+  const flame=.54*ease(t/260)*(1-ease((t-320)/410))
+  if(flame>0)fire(p,t,0,flame)
+  if(heat){
+    const pos=c.getTransform().transformPoint(new DOMPoint(0,0))
+    lights.push({x:pos.x,y:pos.y,power:heat*(.93+.07*Math.sin(t*.027))})
+    for(let i=0;i<13;i++){
+      const a=(t/820+i*.381)%1
+      c.globalAlpha=heat*Math.sin(a*Math.PI)
+      c.fillStyle=i%2?'#ff6516':'#ffbf58'
+      c.fillRect(Math.sin(i*3.7+a*4)*(7+a*13),-a*47,1.1,1.8)
+    }
+  }
+  c.restore()
+}
+// Composite translucent smoke after the pixel palette pass.
+function exhale(p){
+  const t=(p.age-pullTime-2360)/2940
+  if(t<=0||t>=1)return
+  const bottom=229+innerHeight/(2*scale)
+  c.save();c.globalCompositeOperation='screen'
+  for(let i=0;i<54;i++){
+    const f=clamp((t-i*.007)/.63)
+    if(!f||f===1)continue
+    const spread=15+f*124
+    const x=177+f*64+Math.sin(i*.53+f*6)*spread*.66
+    const y=bottom+12-f*(bottom-65)+Math.cos(i*.65+f*4)*spread*.35
+    const radius=spread*(.55+.37*Math.sin(i*5)**2)
+    const cloud=c.createRadialGradient(x,y,0,x,y,radius)
+    cloud.addColorStop(0,'#cdc3b7');cloud.addColorStop(.52,'#a7a09985');cloud.addColorStop(1,'#a7a09900')
+    c.globalAlpha=.13*Math.sin(Math.PI*f)
+    c.fillStyle=cloud;c.fillRect(x-radius,y-radius,radius*2,radius*2)
+  }
+  c.restore()
+}
+const notice=document.getElementById('notice')
+let rejected=null,shakeStart=0,noticeTimer
+function shake(p,time){
+  if(reduced.matches||p!==rejected)return 0
+  const t=clamp((time-shakeStart)/420)
+  return 7*Math.sin(t*6*Math.PI)*(1-t)
+}
+function rejectSelection(p){
+  rejected=p
+  shakeStart=performance.now()
+  notice.textContent="I'm still smoking…"
+  if(!reduced.matches){
+    notice.getAnimations().forEach(a=>a.cancel())
+    notice.animate([0,-5,5,-4,4,-2,0].map(x=>({transform:'translateX('+x+'px)'})),420)
+  }
+  clearTimeout(noticeTimer)
+  noticeTimer=setTimeout(clearNotice,1600)
+  schedule()
+}
+function clearNotice(){
+  clearTimeout(noticeTimer)
+  rejected=null
+  notice.textContent=''
+}
+let ending=-1
+function draw(time){
+  const w=canvas.width
+  c.setTransform(1,0,0,1,0,0);c.clearRect(0,0,w,canvas.height)
+  const unit=w/innerWidth*scale
+  c.setTransform(unit,0,0,unit,w/2-177*unit,canvas.height/2-229*unit)
+  c.lineJoin='round'
+  lights.length=0
+  covers.length=0
+  const active=people.find(p=>p.lit&&p.age<duration)
+  const retreat=active?ease((active.age/travelTime-.43)/.54)*(1-ease((active.age-duration+1000)/1000)):0
+  c.save()
+  const breath=active?ease((active.age-pullTime-600)/1100)*(1-ease((active.age-pullTime-1840)/940)):0
+  const lastPack=active&&people.every(p=>p.lit)
+  const lower=lastPack?ease((active.age-600)/760):retreat
+  const hold=ending>=0?1-ease((ending-.22)/.78):0
+  const distance=lower+hold
+  c.translate(177-124*distance+breath*3,229+(innerHeight/(2*scale)-62)*distance+breath*7)
+  c.scale(1-.46*distance,1-.46*distance);c.translate(-177,-229)
+  const t=clamp(progress/.46)
+  const angle=(110*ease(t)+2.4*Math.sin(Math.PI*clamp((t-.79)/.21))**2)*Math.PI/180
+  const leftRim=project(0,0,0),rightRim=project(W,0,0)
+  poly(black,...leftRim,...project(0,fold,D),...project(W,fold,D),...rightRim)
+  lid(angle)
+  c.save()
+  c.beginPath()
+  c.moveTo(-40,-55);c.lineTo(410,-55);c.lineTo(410,120)
+  c.lineTo(...project(W,fold,D));c.lineTo(...rightRim);c.lineTo(...leftRim);c.lineTo(-40,220);c.closePath();c.clip()
+  for(let i=19;i>=0;i--)person(people[i],time)
+  c.restore()
+  if(progress>.42){innerWall();collar()}
+  body()
+  c.restore()
+  if(active&&active.age>=travelTime*.43)outside(active)
+  finish(unit)
+  if(active)exhale(active)
+  canvas.setAttribute('aria-label',target?'좌우 방향키로 인물 선택, F로 꺼내서 불 붙이기, 아래 방향키로 닫기':'담뱃갑 열기')
+}
+// Synthesized foley follows the animation clock, including pauses when hidden.
+let audio,master,noiseBuffer,muted=false
+function enableAudio(){
+  if(!window.AudioContext)return
+  if(!audio){
+    audio=new AudioContext()
+    master=audio.createGain()
+    master.gain.value=muted?0:.68
+    master.connect(audio.destination)
+    noiseBuffer=audio.createBuffer(1,audio.sampleRate*3,audio.sampleRate)
+    const data=noiseBuffer.getChannelData(0)
+    for(let i=0;i<data.length;i++)data[i]=Math.random()*2-1
+  }
+  if(audio.state==='suspended')audio.resume()
+}
+const soundButton=document.querySelector('#sound')
+soundButton.onclick=()=>{
+  muted=!muted
+  soundButton.setAttribute('aria-pressed',String(!muted))
+  enableAudio()
+  if(audio)master.gain.value=muted?0:.68
+}
+document.addEventListener('visibilitychange',()=>{
+  if(!audio)return
+  if(document.hidden)audio.suspend()
+  else audio.resume()
+})
+// Shape filtered noise with a measured-in-seconds envelope. No pitched sweeps.
+function texture(hz,q,level,points,delay=0,pan=0,flutter=0){
+  if(!audio||muted||document.hidden)return
+  const start=audio.currentTime+delay
+  const source=audio.createBufferSource(),filter=audio.createBiquadFilter()
+  const envelope=audio.createGain(),position=audio.createStereoPanner()
+  source.buffer=noiseBuffer
+  filter.type='bandpass'
+  filter.frequency.value=hz*(.97+.06*Math.random())
+  filter.Q.value=q
+  position.pan.value=pan
+  const gain=envelope.gain
+  gain.setValueAtTime(0,start)
+  let last=0,amplitude=0
+  for(const [time,value] of points){
+    if(flutter)for(let s=last+.023;s<time;s+=.014+Math.random()*.044){
+      const base=amplitude+(value-amplitude)*(s-last)/(time-last)
+      gain.linearRampToValueAtTime(level*base*(1+flutter*(2*Math.random()-1)),start+s)
+    }
+    gain.linearRampToValueAtTime(level*value,start+time)
+    last=time;amplitude=value
+  }
+  source.connect(filter).connect(envelope).connect(position).connect(master)
+  source.start(start,Math.random()*(noiseBuffer.duration-last))
+  source.stop(start+last)
+}
+function impact(hz,q,gain,length,delay=0,pan=.29){
+  texture(hz,q,gain,[[.0007,1],[length*.16,.47],[length*.5,.11],[length,0]],delay,pan)
+}
+function clickMetal(closing){
+  // Mechanical travel, latch, case resonance and a quieter secondary contact.
+  const stop=closing ? .038 : .071
+  texture(690,1.8,.15,[[.005,1],[.016,.3],[stop,.65],[stop+.01,0]],0,.26,.35)
+  impact(1720,2,.29,.025)
+  impact(closing?205:272,2.3,1.36,.135,stop)
+  impact(545,4.3,.87,.08,stop+.001)
+  impact(1280,7,.54,.063,stop+.003)
+  impact(2670,14,.24,closing ? .047 : .109,stop+.004)
+  impact(864,2.6,.27,.04,stop+.018+Math.random()*.011)
+}
+function strike(){
+  // Short, uneven teeth followed by the low rush of ignition.
+  for(let i=0;i<8;i++)impact(1800+Math.random()*1500,2,.17+Math.random()*.11,.013,.009*i,.26)
+  impact(370,1.9,.64,.068,.064)
+  texture(315,.92,.46,[[.028,1],[.12,.46],[.26,.18],[.56,0]],.068,.23,.3)
+  texture(1240,1.1,.076,[[.015,1],[.14,.52],[.62,.23],[.88,0]],.072,.19,.32)
+}
+function inhale(){
+  const breath=[[.12,.17],[.31,.52],[.48,.46],[.8,.96],[1.07,.86],[1.31,1],[1.52,.48],[1.61,.12],[1.72,0]]
+  texture(420,1.3,.27,breath,0,-.04,.14)
+  texture(1050,1.8,.111,breath,.038,.06,.21)
+  texture(2150,2,.049,breath,.07,0,.32)
+  for(let i=0;i<9;i++){
+    const delay=.17+Math.random()*1.3
+    const level=.025+Math.random()**2*.11
+    impact(1650+Math.random()*2050,2,level,.009+Math.random()*.018,delay,.14)
+    impact(890,1.7,level*.48,.023,delay+.013,.12)
+  }
+}
+function exhaleSound(){
+  const air=[[.065,.23],[.24,.94],[.38,.78],[.58,1],[.94,.59],[1.18,.46],[1.52,.32],[1.86,.13],[2.27,0]]
+  texture(215,1.3,.36,air,0,0,.2)
+  texture(515,1.2,.18,air,.018,-.12,.15)
+  texture(825,1.5,.085,air,.042,.14,.16)
+  texture(1800,1.6,.031,[[.15,.9],[.31,1],[.65,.46],[1.42,0]],.01,.03,.28)
+}
+const cues=[
+  [85,()=>{
+    texture(620,1.2,.21,[[.04,.55],[.1,1],[.19,.23],[.26,.54],[.42,0]],0,-.17,.39)
+    impact(280,1.7,.27,.085,.29,-.14)
+  }],
+  [pullTime-740,()=>clickMetal(false)],
+  [pullTime-550,strike],
+  [pullTime+580,()=>clickMetal(true)],
+  [pullTime+660,inhale],
+  [pullTime+2410,exhaleSound]
+]
+
+function tick(now){
+  frame=0
+  const dt=last?Math.min(40,now-last):0;last=now
+  if(!drag){
+    const step=reduced.matches?1:dt/(target?1240:875)
+    progress+=Math.sign(target-progress)*Math.min(step,Math.abs(target-progress))
+  }
+  const launching=drag?drag.p<.41:target
+  bounce=clamp(bounce+(launching?1:-1)*dt/160)
+  for(const p of people){
+    if(!p.lit||p.age>=duration)continue
+    const previous=p.age
+    p.age=reduced.matches?duration:Math.min(duration,p.age+dt)
+    if(!reduced.matches)for(const [at,play] of cues)if(previous<at&&p.age>=at)play()
+    if(p.age===duration&&people.every(q=>q.lit)){
+      target=1;ending=reduced.matches?1:0
+    }
+  }
+  if(ending>=0)ending=Math.min(1,ending+dt/1800)
+  if(rejected&&!people.some(p=>p.lit&&p.age<duration))clearNotice()
+  draw(now)
+  if((ending>=0&&ending<1)||(!drag && progress!==target)||(!reduced.matches && people.some(p=>p.lit&&p.age<duration)))schedule()
+  else last=0
+}
+function schedule(){if(!frame)frame=requestAnimationFrame(tick)}
+let scale
+function resize(){
+  scale=Math.min(innerWidth/450,innerHeight/558)
+  const density=.80/scale
+  canvas.width=Math.round(innerWidth*density);canvas.height=Math.round(innerHeight*density)
+  canvas.style.width=innerWidth+'px';canvas.style.height=innerHeight+'px'
+  schedule()
+}
+function hit(e){
+  if(progress!==1)return -1
+  const px=e.clientX*canvas.width/innerWidth,py=e.clientY*canvas.height/innerHeight
+  const point=new DOMPoint(px,py)
+  const active=people.find(p=>p.lit&&p.age<duration)
+  // Sample the actual paper contour, front row first. Keep a small margin
+  // for touch near edges without picking a hidden figure through the sleeve.
+  function inside(p,pad){
+    if(!p.inverse)return false
+    const {x,y}=point.matrixTransform(p.inverse)
+    if(Math.abs(x)>22+pad||y< -12-pad||y>150+pad)return false
+    return view.isPointInPath(cutout,x,y)||view.isPointInStroke(cutout,x,y)
+  }
+  view.save();view.resetTransform();view.lineWidth=3
+  let id=-1
+  if(active&&(active.contains?active.contains(px,py):inside(active,2)))id=active.i
+  else if(!covers.some(coversPoint=>coversPoint(px,py))){
+    for(const pad of [1.5,6]){
+      view.lineWidth=2*pad
+      const match=people.find(p=>!p.lit&&inside(p,pad))
+      if(match){id=match.i;break}
+    }
+    if(id<0&&active&&Math.hypot((e.clientX-innerWidth/2)/scale+177-active.fromX,
+      (e.clientY-innerHeight/2)/scale+229-active.fromY)<17)id=active.i
+  }
+  view.restore()
+  return id
+}
+// Page-local only. Opening and closing the lid never replenishes the pack.
+function updateCount(){
+  counter.value=people.filter(p=>!p.lit).length+' / '+people.length
+}
+updateCount()
+function ignite(i){
+  const p=people[i]
+  if(people.some(q=>q.lit&&q.age<duration)){
+    rejectSelection(p)
+    return
+  }
+  if(p.lit)return
+  const point=project(p.slot,84+p.row*20,p.depth)
+  Object.assign(p,{lit:true,fromX:p.x,fromY:p.y,
+    fromScale:.89*point.zoom})
+  updateCount()
+  schedule()
+}
+canvas.onpointerdown=e=>{
+  if(drag||e.button!==0)return
+  enableAudio()
+  canvas.setPointerCapture(e.pointerId)
+  drag={id:e.pointerId,x:e.clientX,yaw,y:e.clientY,p:progress,person:hit(e),moved:false}
+  hover=-1
+}
+canvas.onpointermove=e=>{
+  if(drag){
+    if(e.pointerId!==drag.id)return
+    const dy=drag.y-e.clientY
+    const dx=e.clientX-drag.x
+    if(!drag.moved && Math.hypot(dx,dy)>5)drag.moved=Math.abs(dx)>Math.abs(dy)?'turn':'lift'
+    if(drag.moved==='turn'){
+      yaw=Math.max(.13,Math.min(.79,drag.yaw-dx/(scale*185)))
+    }else if(drag.moved==='lift'){
+      // Map the first 112 pixels to the lid travel, then release the figures.
+      const distance=p=>p<.46?p*112/.46:112+(p-.46)*66/.54
+      const travel=distance(drag.p)+dy/scale
+      progress=clamp(travel<112?travel*.46/112:.46+(travel-112)*.54/66)
+    }
+  } else {
+    hover=hit(e);canvas.style.cursor=hover>=0?'pointer':'grab'
+  }
+  schedule()
+}
+canvas.onpointerleave=()=>{hover=-1;schedule()}
+canvas.onpointerup=e=>{
+  if(drag?.id!==e.pointerId)return
+  if(drag.moved==='lift')target=Number(progress > (drag.p<.5 ? .18 : .75))
+  else if(!drag.moved){
+    if(drag.person>=0)ignite(drag.person)
+    else target=1-target
+  }
+  drag=null;schedule()
+}
+canvas.onpointercancel=()=>{drag=null;schedule()}
+window.onkeydown=e=>{
+  if(e.repeat||drag)return
+  if(e.key.toLowerCase()==='m'){soundButton.click();return}
+  if(e.target===soundButton)return
+  enableAudio()
+  if(['Enter',' '].includes(e.key))target=1-target
+  else if(e.key==='ArrowUp')target=1
+  else if(['ArrowDown','Escape'].includes(e.key))target=0
+  else if(progress===1 && ['ArrowLeft','ArrowRight'].includes(e.key)){
+    hover=(hover+(e.key==='ArrowRight'?1:19))%20
+  }else if(progress===1 && hover>=0 && e.key.toLowerCase()==='f')ignite(hover)
+  else return
+  e.preventDefault();schedule()
+}
+window.onresize=resize;resize()
+</script>
+</html>
